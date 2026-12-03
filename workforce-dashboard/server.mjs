@@ -81,7 +81,7 @@ async function planCommand(command) {
   catch { return { ...out, plan: null }; }
 }
 
-async function dispatchTask(task) {
+async function delegate(fromAgentId, toAgentId, message) {\n  const from = agent(fromAgentId), to = agent(toAgentId);\n  const out = await ai(to, [{ role: "user", content: "Internal delegation from " + from.name + ": " + message + "\\nReturn the work result and any blocker. Do not claim external actions." }]);\n  await db.add("activity", { type: "delegation", agent: from.name, text: "Delegated to " + to.name, detail: out.text });\n  await db.add("memory", { agent_id: to.id, agent: to.name, content: "Delegation from " + from.name + ": " + message, response: out.text });\n  return { from: from.name, to: to.name, ...out };\n}\n\nasync function dispatchTask(task) {
   const a = agent(task.assigned_to || "ops");
   const prompt = [{
     role: "user",
@@ -127,7 +127,7 @@ const srv = http.createServer(async (req, res) => {
     if (p === "/api/health") return json(res, 200, {
       ok: true, provider: !!process.env.OPENAI_API_KEY, model, employees: roster.length
     });
-    if (p === "/api/employees") return json(res, 200, { employees: roster });
+    if (p === "/api/employees") return json(res, 200, { employees: roster });\n    if (p === "/api/tools") return json(res, 200, { tools: { web_research: { mode: "planned", permission: "research" }, crm: { mode: "internal", permission: "crm" }, email: { mode: "approval", permission: "email" }, calendar: { mode: "approval", permission: "calendar" }, finance: { mode: "approval", permission: "finance" }, code: { mode: "approval", permission: "technical" } } });
     if (p === "/api/data") return json(res, 200, await db.list());
 
     if (p === "/api/chat" && req.method === "POST") {
@@ -163,7 +163,7 @@ const srv = http.createServer(async (req, res) => {
       return json(res, 200, { manager: agent("ops").name, ...planned, tasks: created, status: "QUEUED" });
     }
 
-    if (p === "/api/dispatch" && req.method === "POST") {
+    if (p === "/api/delegate" && req.method === "POST") {\n      const b = await body(req);\n      if (!b.fromAgentId || !b.toAgentId || !b.message) return json(res, 400, { error: "fromAgentId, toAgentId and message are required" });\n      return json(res, 200, await delegate(b.fromAgentId, b.toAgentId, String(b.message)));\n    }\n\n    if (p === "/api/dispatch" && req.method === "POST") {
       const b = await body(req);
       if (b.taskId) {
         const d = await db.list();
