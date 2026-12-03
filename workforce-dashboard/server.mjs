@@ -5,7 +5,7 @@ import {fileURLToPath} from "node:url";
 import * as db from "./data-store.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const staticRoot = path.join(root, "workforce-dashboard");
+const staticRoot = root;
 const port = Number(process.env.PORT || 8787);
 const model = process.env.OPENAI_MODEL || "gpt-5-mini";
 const roster = JSON.parse(await fs.readFile(path.join(staticRoot, "workforce.agents.json"), "utf8")).agents;
