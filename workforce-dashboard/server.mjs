@@ -7,7 +7,7 @@ import * as db from "./data-store.mjs";
 const root = path.dirname(fileURLToPath(import.meta.url));
 const staticRoot = root;
 const port = Number(process.env.PORT || 8787);
-const model = process.env.OPENAI_MODEL || "gpt-5-mini";
+const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const roster = JSON.parse(await fs.readFile(path.join(staticRoot, "workforce.agents.json"), "utf8")).agents;
 
 function json(res, status, data) {
@@ -31,8 +31,8 @@ function body(req) {
 function agent(id) { return roster.find(x => x.id === id) || roster[0]; }
 
 async function ai(a, input, jsonMode = false) {
-  if (!process.env.OPENAI_API_KEY) {
-    return { text: "AI provider is not configured. Set OPENAI_API_KEY on the server.", configured: false };
+  if (!process.env.GEMINI_API_KEY) {
+    return { text: "AI provider is not configured. Set GEMINI_API_KEY on the server.", configured: false };
   }
   const instructions = [
     "You are " + a.name + ", an AI employee at Hardlaunch.",
@@ -42,20 +42,41 @@ async function ai(a, input, jsonMode = false) {
     "Never claim an external action happened unless a connected tool or API confirms it.",
     "Escalate decisions requiring Mayank's approval instead of pretending approval exists."
   ].join(" ");
+
+  const prompt = instructions + "\n\n" + (Array.isArray(input)
+    ? input.map(m => (m.role || "user") + ": " + (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("\n")
+    : String(input));
+
   const payload = {
-    model,
-    instructions,
-    input,
-    ...(jsonMode ? { text: { format: { type: "json_object" } } } : {})
+    contents: [{ role: "user", parts: [{ text: prompt }] }]
   };
-  const r = await fetch("https://api.openai.com/v1/responses", {
+
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/" +
+    model + ":generateContent";
+
+  const r = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer " + process.env.OPENAI_API_KEY },
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": process.env.GEMINI_API_KEY
+    },
     body: JSON.stringify(payload)
   });
-  if (!r.ok) return { text: "Model request failed: " + r.status, configured: true };
-  const x = await r.json();
-  return { text: x.output_text || "No response returned.", configured: true };
+
+  const x = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    return {
+      text: "Gemini request failed: " + r.status + " " + (x.error?.message || "Unknown error"),
+      configured: true
+    };
+  }
+
+  const text = x.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "No response returned.";
+  if (jsonMode) {
+    const cleaned = text.replace(/^\s*\`\`\`json\s*/i, "").replace(/\s*\`\`\`\s*$/i, "");
+    return { text: cleaned, configured: true };
+  }
+  return { text, configured: true };
 }
 
 function needsApproval(text) {
@@ -133,7 +154,7 @@ const srv = http.createServer(async (req, res) => {
     const p = url.pathname;
 
     if (p === "/api/health") return json(res, 200, {
-      ok: true, provider: !!process.env.OPENAI_API_KEY, model, employees: roster.length
+      ok: true, provider: !!process.env.GEMINI_API_KEY, model, employees: roster.length
     });
     if (p === "/api/employees") return json(res, 200, { employees: roster });
     if (p === "/api/tools") return json(res, 200, { tools: { web_research: { mode: "planned", permission: "research" }, crm: { mode: "internal", permission: "crm" }, email: { mode: "approval", permission: "email" }, calendar: { mode: "approval", permission: "calendar" }, finance: { mode: "approval", permission: "finance" }, code: { mode: "approval", permission: "technical" } } });
