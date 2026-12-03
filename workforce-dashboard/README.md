@@ -1,20 +1,20 @@
 # Hardlaunch AI Workforce
 
-Standalone first-stage command center for Hardlaunch.
+The dashboard is now backed by a lightweight Node server.
 
-Current UI:
-- 17-agent workforce roster
-- Dashboard KPIs
-- Employee search and detail workspace
-- Create employee interaction
-- CRM, Tasks and Activity workspaces
-- Notifications and settings interactions
+## Run
+1. Set OPENAI_API_KEY in your environment.
+2. Run `npm run workforce`.
+3. Open `http://localhost:8787`.
 
-Architecture direction:
-1. Model provider
-2. Shared company memory
-3. Persistent CRM/tasks
-4. Tool permissions
-5. Operations Manager orchestration
-6. Human approval gates
-7. Background jobs and audit logs
+## What is connected
+- AI Operations Manager command routing
+- Individual employee chat
+- Shared in-memory activity/memory feed
+- Employee roster from `workforce.agents.json`
+- Health endpoint for provider status
+
+The API key is server-side only. Do not put it in frontend JavaScript or commit it to GitHub.
+
+## Next production layer
+Replace the in-memory store with Postgres/Supabase, add authenticated users, persistent CRM/tasks, and explicit approval gates for email, WhatsApp, ads, finance, and other external actions.
