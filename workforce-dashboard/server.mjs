@@ -1,5 +1,238 @@
-import http from "node:http";import fs from "node:fs/promises";import path from "node:path";import {fileURLToPath} from "node:url";import * as db from "./data-store.mjs";
-const root=path.dirname(fileURLToPath(import.meta.url)),staticRoot=path.join(root,"workforce-dashboard"),port=Number(process.env.PORT||8787),model=process.env.OPENAI_MODEL||"gpt-5-mini";const roster=JSON.parse(await fs.readFile(path.join(staticRoot,"workforce.agents.json"),"utf8")).agents;
-function json(res,s,d){res.writeHead(s,{"content-type":"application/json","access-control-allow-origin":"*"});res.end(JSON.stringify(d))}function body(req){return new Promise((resolve,reject)=>{let s="";req.on("data",c=>s+=c);req.on("end",()=>{try{resolve(s?JSON.parse(s):{})}catch(e){reject(e)}})})}function agent(id){return roster.find(x=>x.id===id)||roster[0]}
-async function ai(a,input){if(!process.env.OPENAI_API_KEY)return{text:"AI provider is not configured. Set OPENAI_API_KEY on the server.",configured:false};const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+process.env.OPENAI_API_KEY},body:JSON.stringify({model,instructions:"You are "+a.name+", an AI employee at Hardlaunch. Department: "+a.department+". Reports to: "+a.reports_to+". Be practical, concise, truthful about what you actually executed. Do not claim external actions unless a tool confirms them. Escalate approvals to Mayank.",input})});if(!r.ok)return{text:"Model request failed: "+r.status,configured:true};const x=await r.json();return{text:x.output_text||"No response returned.",configured:true}}
-const srv=http.createServer(async(req,res)=>{try{if(req.method==="OPTIONS"){res.writeHead(204,{"access-control-allow-origin":"*","access-control-allow-methods":"GET,POST,PATCH,OPTIONS","access-control-allow-headers":"content-type"});return res.end()}if(req.url==="/api/health")return json(res,200,{ok:true,provider:!!process.env.OPENAI_API_KEY,model,employees:roster.length});if(req.url==="/api/employees")return json(res,200,{employees:roster});if(req.url==="/api/data")return json(res,200,await db.list());if(req.url==="/api/chat"&&req.method==="POST"){const b=await body(req),a=agent(b.agentId),o=await ai(a,[...(b.history||[]).slice(-12),{role:"user",content:String(b.message||"")}]);await db.add("activity",{type:"chat",agent:a.name,text:String(b.message||"")});await db.add("memory",{agent_id:a.id,agent:a.name,content:String(b.message||""),response:o.text});return json(res,200,{agent:a.name,...o})}if(req.url==="/api/command"&&req.method==="POST"){const b=await body(req),a=agent("ops"),o=await ai(a,[{role:"user",content:"You are the Operations Manager. Analyze this owner command. Return objective, steps, assigned agents, dependencies, risks, approvals needed. Command: "+String(b.message||"")}]);await db.add("tasks",{title:String(b.message||"Owner command"),status:"PLANNED",owner:"Mayank",assigned_to:a.name});await db.add("activity",{type:"command",agent:a.name,text:String(b.message||"")});return json(res,200,{manager:a.name,...o})}if(req.url==="/api/leads"&&req.method==="POST"){const b=await body(req);return json(res,201,{lead:await db.add("leads",{name:b.name||"",company:b.company||"",email:b.email||"",phone:b.phone||"",status:b.status||"NEW",owner:b.owner||"Lead Qualifier"})})}if(req.url==="/api/tasks"&&req.method==="POST"){const b=await body(req);return json(res,201,{task:await db.add("tasks",{title:b.title||"",description:b.description||"",status:b.status||"TODO",assigned_to:b.assigned_to||"AI Operations Manager",priority:b.priority||"MEDIUM"})})}if(req.url?.startsWith("/api/"))return json(res,404,{error:"Not found"});let p=req.url?.split("?")[0]||"/index.html";if(p==="/")p="/index.html";const safe=path.resolve(staticRoot,p.replace(/^\/+/, ""));const data=await fs.readFile(safe);const ext=path.extname(safe);const types={".html":"text/html",".js":"text/javascript",".css":"text/css",".json":"application/json"};res.writeHead(200,{"content-type":types[ext]||"application/octet-stream"});res.end(data)}catch(e){json(res,500,{error:e.message})}});srv.listen(port,()=>console.log("Hardlaunch Workforce: http://localhost:"+port));
+import http from "node:http";
+import fs from "node:fs/promises";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+import * as db from "./data-store.mjs";
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const staticRoot = path.join(root, "workforce-dashboard");
+const port = Number(process.env.PORT || 8787);
+const model = process.env.OPENAI_MODEL || "gpt-5-mini";
+const roster = JSON.parse(await fs.readFile(path.join(staticRoot, "workforce.agents.json"), "utf8")).agents;
+
+function json(res, status, data) {
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
+    "access-control-allow-headers": "content-type"
+  });
+  res.end(JSON.stringify(data));
+}
+function body(req) {
+  return new Promise((resolve, reject) => {
+    let s = "";
+    req.on("data", c => s += c);
+    req.on("end", () => {
+      try { resolve(s ? JSON.parse(s) : {}); } catch (e) { reject(e); }
+    });
+  });
+}
+function agent(id) { return roster.find(x => x.id === id) || roster[0]; }
+
+async function ai(a, input, jsonMode = false) {
+  if (!process.env.OPENAI_API_KEY) {
+    return { text: "AI provider is not configured. Set OPENAI_API_KEY on the server.", configured: false };
+  }
+  const instructions = [
+    "You are " + a.name + ", an AI employee at Hardlaunch.",
+    "Department: " + a.department + ". Reports to: " + a.reports_to + ".",
+    "Work like a real employee inside a coordinated company.",
+    "Be practical, concise and truthful about what you actually executed.",
+    "Never claim an external action happened unless a connected tool or API confirms it.",
+    "Escalate decisions requiring Mayank's approval instead of pretending approval exists."
+  ].join(" ");
+  const payload = {
+    model,
+    instructions,
+    input,
+    ...(jsonMode ? { text: { format: { type: "json_object" } } } : {})
+  };
+  const r = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + process.env.OPENAI_API_KEY },
+    body: JSON.stringify(payload)
+  });
+  if (!r.ok) return { text: "Model request failed: " + r.status, configured: true };
+  const x = await r.json();
+  return { text: x.output_text || "No response returned.", configured: true };
+}
+
+function needsApproval(text) {
+  return /\b(send|email|mail|purchase|pay|refund|delete|remove|publish|post|hire|fire|contract|commit|transfer)\b/i.test(text);
+}
+
+async function planCommand(command) {
+  const ops = agent("ops");
+  const prompt = [{
+    role: "user",
+    content: [
+      "Owner command:",
+      command,
+      "",
+      "Create an execution plan for the workforce.",
+      "Return strict JSON with this shape:",
+      '{"objective":"string","tasks":[{"title":"string","description":"string","agent_id":"one of the roster ids","priority":"LOW|MEDIUM|HIGH|URGENT","requires_approval":true}],"dependencies":["string"],"risks":["string"]}',
+      "Use only real roster agent ids."
+    ].join("\n")
+  }];
+  const out = await ai(ops, prompt, true);
+  try { return { ...out, plan: JSON.parse(out.text) }; }
+  catch { return { ...out, plan: null }; }
+}
+
+async function dispatchTask(task) {
+  const a = agent(task.assigned_to || "ops");
+  const prompt = [{
+    role: "user",
+    content: [
+      "You are receiving a task from the Operations Manager.",
+      "Task title: " + task.title,
+      "Task description: " + (task.description || ""),
+      "Priority: " + (task.priority || "MEDIUM"),
+      "Execute only what is possible with the currently available tools/context.",
+      "If the task requires an external action that is not connected, produce the exact next action and mark it blocked.",
+      "Return a concise execution result with status, result, next_action and approval_needed."
+    ].join("\n")
+  }];
+  const out = await ai(a, prompt);
+  const approval = task.requires_approval || needsApproval(task.title + " " + (task.description || ""));
+  await db.update("tasks", task.id, {
+    status: approval ? "WAITING_APPROVAL" : "COMPLETED",
+    result: out.text,
+    completed_by: a.name
+  });
+  await db.add("activity", {
+    type: approval ? "approval_required" : "task_completed",
+    agent: a.name,
+    text: task.title,
+    detail: out.text
+  });
+  await db.add("memory", { agent_id: a.id, agent: a.name, content: task.title, response: out.text });
+  if (approval) await db.add("approvals", {
+    task_id: task.id,
+    requested_by: a.name,
+    reason: "This task may cause an external or irreversible action.",
+    status: "PENDING"
+  });
+  return { agent: a.name, ...out, status: approval ? "WAITING_APPROVAL" : "COMPLETED" };
+}
+
+const srv = http.createServer(async (req, res) => {
+  try {
+    if (req.method === "OPTIONS") return json(res, 204, {});
+    const url = new URL(req.url, "http://localhost");
+    const p = url.pathname;
+
+    if (p === "/api/health") return json(res, 200, {
+      ok: true, provider: !!process.env.OPENAI_API_KEY, model, employees: roster.length
+    });
+    if (p === "/api/employees") return json(res, 200, { employees: roster });
+    if (p === "/api/data") return json(res, 200, await db.list());
+
+    if (p === "/api/chat" && req.method === "POST") {
+      const b = await body(req), a = agent(b.agentId);
+      const message = String(b.message || "");
+      const out = await ai(a, [...(b.history || []).slice(-12), { role: "user", content: message }]);
+      await db.add("activity", { type: "chat", agent: a.name, text: message, detail: out.text });
+      await db.add("memory", { agent_id: a.id, agent: a.name, content: message, response: out.text });
+      return json(res, 200, { agent: a.name, ...out });
+    }
+
+    if (p === "/api/command" && req.method === "POST") {
+      const b = await body(req), command = String(b.message || "");
+      const planned = await planCommand(command);
+      const plan = planned.plan;
+      if (!plan?.tasks?.length) return json(res, 200, { manager: agent("ops").name, ...planned, status: "PLAN_ONLY" });
+
+      const created = [];
+      for (const t of plan.tasks) {
+        const a = agent(t.agent_id);
+        created.push(await db.add("tasks", {
+          title: t.title,
+          description: t.description,
+          status: "QUEUED",
+          owner: "Mayank",
+          assigned_to: a.id,
+          assigned_name: a.name,
+          priority: t.priority || "MEDIUM",
+          requires_approval: !!t.requires_approval
+        }));
+      }
+      await db.add("activity", { type: "command", agent: agent("ops").name, text: command, detail: JSON.stringify(plan) });
+      return json(res, 200, { manager: agent("ops").name, ...planned, tasks: created, status: "QUEUED" });
+    }
+
+    if (p === "/api/dispatch" && req.method === "POST") {
+      const b = await body(req);
+      if (b.taskId) {
+        const d = await db.list();
+        const task = (d.tasks || []).find(x => x.id === b.taskId);
+        if (!task) return json(res, 404, { error: "Task not found" });
+        return json(res, 200, await dispatchTask(task));
+      }
+      const d = await db.list();
+      const queued = (d.tasks || []).filter(x => ["QUEUED", "PLANNED"].includes(x.status)).slice(0, Number(b.limit || 5));
+      const results = [];
+      for (const task of queued) results.push(await dispatchTask(task));
+      return json(res, 200, { dispatched: results.length, results });
+    }
+
+    if (p === "/api/leads" && req.method === "POST") {
+      const b = await body(req);
+      return json(res, 201, { lead: await db.add("leads", {
+        name: b.name || "", company: b.company || "", email: b.email || "", phone: b.phone || "",
+        status: b.status || "NEW", owner: b.owner || "lq1"
+      }) });
+    }
+
+    if (p === "/api/tasks" && req.method === "POST") {
+      const b = await body(req);
+      return json(res, 201, { task: await db.add("tasks", {
+        title: b.title || "", description: b.description || "", status: b.status || "TODO",
+        assigned_to: b.assigned_to || "ops", priority: b.priority || "MEDIUM"
+      }) });
+    }
+
+    if (p.startsWith("/api/tasks/") && req.method === "PATCH") {
+      const id = p.split("/").pop(), b = await body(req);
+      const task = await db.update("tasks", id, b);
+      if (!task) return json(res, 404, { error: "Task not found" });
+      return json(res, 200, { task });
+    }
+
+    if (p === "/api/approvals" && req.method === "GET") {
+      const d = await db.list();
+      return json(res, 200, { approvals: d.approvals || [] });
+    }
+
+    if (p.startsWith("/api/approvals/") && req.method === "PATCH") {
+      const id = p.split("/").pop(), b = await body(req);
+      const approval = await db.update("approvals", id, {
+        status: b.status || "PENDING",
+        decided_by: "Mayank",
+        decision_note: b.decision_note || ""
+      });
+      if (!approval) return json(res, 404, { error: "Approval not found" });
+      if (approval.status === "APPROVED" && approval.task_id) {
+        const d = await db.list();
+        const task = (d.tasks || []).find(x => x.id === approval.task_id);
+        if (task) await db.update("tasks", task.id, { status: "APPROVED" });
+      }
+      return json(res, 200, { approval });
+    }
+
+    if (p.startsWith("/api/")) return json(res, 404, { error: "Not found" });
+
+    let file = p === "/" ? "/index.html" : p;
+    const safe = path.resolve(staticRoot, file.replace(/^\/+/, ""));
+    const data = await fs.readFile(safe);
+    const ext = path.extname(safe);
+    const types = { ".html":"text/html", ".js":"text/javascript", ".css":"text/css", ".json":"application/json" };
+    res.writeHead(200, { "content-type": types[ext] || "application/octet-stream" });
+    res.end(data);
+  } catch (e) {
+    json(res, 500, { error: e.message });
+  }
+});
+srv.listen(port, () => console.log("Hardlaunch Workforce: http://localhost:" + port));
