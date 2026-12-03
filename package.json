@@ -1,1 +1,11 @@
-{"name":"hardlaunch-ai-workforce","version":"1.0.0","private":true,"type":"module","scripts":{"start":"node server.mjs"},"engines":{"node":">=20"}}
+{
+  "name":"hardlaunch-ai-workforce",
+  "version":"1.0.0",
+  "private":true,
+  "type":"module",
+  "scripts":{"start":"node serve.mjs","workforce":"node workforce-dashboard/server.mjs","build":"node build.mjs","check":"node check.mjs","check:live":"CHECK_LIVE=1 node check.mjs","graph":"node graph-build.mjs"},
+  "engines":{"node":">=20"},
+  "dependencies":{"d3-force":"^3.0.0"},
+  "devDependencies":{"esbuild":"^0.28.1","three":"^0.185.1","playwright-core":"^1.62.0"},
+  "optionalDependencies":{"@anthropic-ai/sdk":"^0.80.0"}
+}
