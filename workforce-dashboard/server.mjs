@@ -217,7 +217,7 @@ const srv = http.createServer(async (req, res) => {
       if (approval.status === "APPROVED" && approval.task_id) {
         const d = await db.list();
         const task = (d.tasks || []).find(x => x.id === approval.task_id);
-        if (task) await db.update("tasks", task.id, { status: "APPROVED" });
+        if (task) await db.update("tasks", task.id, { status: "QUEUED" });
       }
       return json(res, 200, { approval });
     }
